@@ -400,11 +400,10 @@ struct Index {
           })
           .focusable(true)
           .defaultFocus(true)
-          // The surface is one custom-drawn node to ArkUI. Give the reader a
-          // name at least; controls inside Slint keep their own semantics.
-          .accessibilityGroup(true)
-          .accessibilityText($r('app.string.EntryAbility_label'))
-          .accessibilityLevel('yes')
+          // The native backend registers ArkUI's XComponent accessibility
+          // provider and exposes Slint's accessible item tree through it, so
+          // this XComponent stays a plain provider host without grouping its
+          // own accessibility children into one node.
           .onLoad((context?: object): void => {
             if (context) {
               this.installBridge(context);

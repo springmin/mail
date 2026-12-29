@@ -292,6 +292,11 @@ impl OhosPlatform {
                 let _ = respond.send(!closes);
             }
             BackendEvent::Task(task) => task(),
+            BackendEvent::WindowTask(task) => {
+                let window_ref = self.window.borrow();
+                let window = window_ref.as_ref().map(|w| w.window());
+                task(window);
+            }
             BackendEvent::Wake => {}
         }
     }

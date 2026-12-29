@@ -48,6 +48,10 @@ unsafe extern "C" {
 
 static NETWORK_LOGGED: AtomicI32 = AtomicI32::new(0);
 static CALLBACK_ID: Mutex<Option<u32>> = Mutex::new(None);
+/// Availability, metered flag and network ID sent to the shared watcher.
+type NetworkReport = (bool, Option<bool>, Option<u64>);
+/// The last report sent to the shared watcher, so only changes are logged.
+static LAST_REPORT: Mutex<Option<NetworkReport>> = Mutex::new(None);
 
 static NETWORK_CALLBACK: NetConnNetConnCallback = NetConnNetConnCallback {
     on_network_available: Some(on_network_change),
@@ -92,7 +96,7 @@ fn report_current() {
         return;
     }
     if has_default == 0 {
-        flectar_mail::platform::network_changed(false, None, None);
+        publish_network(false, None, None);
         return;
     }
     let mut handle = NetConnNetHandle { net_id: 0 };
@@ -104,7 +108,23 @@ fn report_current() {
         note_network_error(rc);
     }
     let metered = default_net_metered().ok();
-    flectar_mail::platform::network_changed(true, metered, network);
+    publish_network(true, metered, network);
+}
+
+fn publish_network(available: bool, metered: Option<bool>, network: Option<u64>) {
+    let current = (available, metered, network);
+    let mut last = LAST_REPORT.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(current) {
+        *last = Some(current);
+        drop(last);
+        tracing::info!(
+            available,
+            metered,
+            network,
+            "HarmonyOS default network changed"
+        );
+    }
+    flectar_mail::platform::network_changed(available, metered, network);
 }
 
 fn note_network_error(code: i32) {
@@ -133,6 +153,7 @@ fn set_registered(active: bool) -> bool {
         };
         if rc == 0 {
             *registered = Some(id);
+            tracing::info!(callback_id = id, "HarmonyOS network callback registered");
             report_current();
             true
         } else {
@@ -143,6 +164,7 @@ fn set_registered(active: bool) -> bool {
         if let Some(id) = registered.take() {
             // SAFETY: `id` came from a successful registration.
             let _ = unsafe { OH_NetConn_UnregisterNetConnCallback(id) };
+            tracing::info!(callback_id = id, "HarmonyOS network callback released");
         }
         true
     }

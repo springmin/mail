@@ -569,17 +569,13 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
-- Accessibility: the XComponent exposes only the app name as one ArkUI node;
-  Slint draws its controls itself. The native ArkUI accessibility-provider API
-  (`OH_ArkUI_NativeModule_GetNativeAccessibilityProvider`) is API 23+ and only
-  accepts an `ARKUI_NODE_CUSTOM` node, while the app surface is an XComponent
-  `SURFACE`; a full bridge would have to mount a custom accessibility node over
-  or instead of the surface and translate Slint's item tree into provider
-  callbacks and actions. No such Slint OHOS adapter is implemented here, so
-  screen-reader navigation of individual controls is still missing;
-  reduce-motion follows API 23+ and the app's own Reduce motion setting works
-  on older APIs. `platform/ohos/ACCESSIBILITY.md` records the concrete APIs and
-  steps needed for the full provider bridge.
+- Accessibility: the XComponent registers ArkUI's native XComponent
+  accessibility provider since API 13 and exposes Slint's accessible item tree
+  (roles, labels, values, states, bounds, focus and actions) to the system
+  screen reader; `platform/ohos/ACCESSIBILITY.md` describes the mapping and
+  current limits (clipboard actions and live-region announcements are not yet
+  mapped). Reduce-motion follows API 23+ and the app's own Reduce motion
+  setting works on older APIs.
 - Alternate app icons need API 26, so Settings offers them only from there,
   and the window title bar keeps the primary icon while the launcher/taskbar
   uses the alternate one. The system refuses a switch while a theme from its

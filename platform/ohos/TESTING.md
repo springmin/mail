@@ -78,8 +78,10 @@ does not drive UI interactions; use the checklist below for those.
 - **Clipboard ACL**: with a profile that grants `READ_PASTEBOARD`, copy text or
   a picture in another app and paste into a composer/field. With a profile
   without the ACL, use `OHOS_OMIT_PASTEBOARD=1` only for unrelated tests.
-- **Accessibility**: the XComponent exposes the app name to ArkUI; Slint's
-  controls are custom-drawn. The native provider API is API 23+ and requires an
-  `ARKUI_NODE_CUSTOM` node, so exposing individual controls needs a custom-node
-  accessibility adapter for Slint's item tree; none is wired yet. Check
-  reduce-motion (API 23+) and touch targets manually.
+- **Accessibility**: the XComponent registers its native ArkUI accessibility
+  provider (API 13+) and exposes Slint's accessible tree. Enable the system
+  screen reader and verify labels, roles, bounds, focus movement, activation
+  and text-field editing; `uitest dumpLayout` should list the Slint
+  `text`/`button`/`select`/container nodes and triggers the provider query
+  without opening the screen reader. Check reduce-motion (API 23+) and touch
+  targets manually.

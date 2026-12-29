@@ -902,9 +902,14 @@ unsafe extern "C" fn action_work_execute(_env: napi_env, data: *mut c_void) {
                 act,
                 activation_token: None,
             });
+            tracing::info!("notification action handed to the running window");
+        } else {
+            tracing::warn!("notification action payload could not be parsed");
         }
     } else {
+        let valid = flectar_mail::parse_payload(&work.payload).is_some();
         flectar_mail::respond_in_background(engine_services, &work.payload);
+        tracing::info!(valid, "notification action ran in the headless process");
     }
 }
 

@@ -1,61 +1,75 @@
 # Accessibility on OpenHarmony
 
-## What works now
+## Native accessibility-provider bridge
 
-- The mail UI is one ArkUI `XComponent` (`SURFACE`) with
-  `accessibilityGroup(true)`, `accessibilityText` set to the app name and
-  `accessibilityLevel('yes')`. A screen reader announces Flectar Mail as a
-  single node.
-- ArkUI's own parts (consent screen, system pickers, notifications) keep their
-  native text and button roles.
-- Reduced motion comes from the system accessibility setting on API 23+ and
-  from the app's own Reduce motion setting on older APIs. The layout, keyboard
-  navigation and touch targets can be checked with normal accessibility tools,
-  and text selection has the native ArkUI magnifier on API 22+.
+The Slint-drawn mail UI is hosted in an ArkUI `XComponent`. Since API 13 an
+`XComponent` exposes its custom-drawn controls through
+`OH_NativeXComponent_GetNativeAccessibilityProvider`; the backend registers
+`ArkUI_AccessibilityProviderCallbacks` on that provider during XComponent
+registration (`platform/ohos/backend/src/accessibility.rs`). This works on the
+API 22 test floor, with no `ARKUI_NODE_CUSTOM` overlay.
 
-## Why individual controls are not exposed yet
+Provider callbacks run on IPC threads while Slint's item tree may only be read
+on the Slint thread. Each callback is synchronous, so the backend sends a
+`WindowTask` through its event channel, builds a plain snapshot (or runs the
+action) on the Slint thread, and returns the result within a bounded wait. A
+panic in a callback is caught and reported as a failure.
 
-The native provider API
-`OH_ArkUI_NativeModule_GetNativeAccessibilityProvider` is available from API
-23 and requires an `ArkUI_NodeHandle` of type `ARKUI_NODE_CUSTOM` (and the
-provider callbacks from `native_interface_accessibility.h`). The app surface is
-an XComponent `SURFACE`, not an `ARKUI_NODE_CUSTOM`; the XComponent NDK does
-not return an accessibility provider. Exposing Slint's controls therefore
-needs all of the following, none of which is wired in this port:
+### What is exposed
 
-1. **A custom ArkUI node over the surface.** Mount a transparent custom
-   `FrameNode`/native `ARKUI_NODE_CUSTOM` over the XComponent (or create the
-   XComponent inside a custom node host), obtain its `ArkUI_NodeHandle` with
-   `OH_ArkUI_GetNodeHandleFromNapiValue`, then call
-   `OH_ArkUI_NativeModule_GetNativeAccessibilityProvider` from native code.
-   The provider is API 23+; API 22 devices must keep the single-node fallback.
-2. **A Slint item-tree adapter.** Walk `WindowInner`'s item tree using
-   `i-slint-core::accessibility` (`accessible_descendents`,
-   `AccessibleStringProperty`, `AccessibilityAction`, item geometry and focus
-   state) and produce one `ArkUI_AccessibilityElementInfo` per accessible item,
-   with stable ids, parent/child ids, `Contents`/`AccessibilityText`, roles,
-   editable/checkable state, screen rect in physical pixels and supported
-   actions.
-3. **Query and action callbacks.** Implement
-   `findAccessibilityNodeInfosById`, `findAccessibilityNodeInfosByText`,
-   `findFocusedAccessibilityNode`, `findNextFocusAccessibilityNode`,
-   `executeAccessibilityAction` and `getAccessibilityNodeCursorPosition`.
-   Queries must marshal to the Slint thread (the tree is not thread-safe);
-   actions such as click, focus, set-text and cursor movement must invoke the
-   same Slint callbacks that pointer/keyboard input uses.
-4. **Events.** Report node changes, focus moves, text updates and page state
-   changes through `OH_ArkUI_SendAccessibilityAsyncEvent` so the screen reader
-   follows Slint repaints.
+- One root node (ID `0`, parent `-2100000`) with the XComponent's physical
+  surface bounds; its children are the visible accessible Slint items.
+- Stable element IDs for each Slint item, including items in embedded popup
+  components; element bounds are in physical pixels relative to the XComponent
+  origin (ArkUI offsets provider coordinates by the component origin).
+- Slint accessible roles mapped to ArkUI component types (`button`, `text`,
+  `textInput`, `checkbox`, `radio`, `switch`, `slider`, `progress`, `list`,
+  `listItem`, `select`, `tab`, `tabs`, `image`, `container`, etc.).
+- Label/accessibility text, value/contents, description, placeholder/hint,
+  enabled/visible state, focused and accessibility-focused state, checked and
+  checkable state, selected state, editable/password state, range information,
+  item index/count, selected text start/end and cursor position (converted from
+  Slint's UTF-8 byte offsets to UTF-16 indices).
+- Supported actions: click (Slint's default action, or focusing an interactive
+  item), scroll forward/backward (Slint increment/decrement, with a wheel event
+  fallback for scrollable containers), set text, select text, set cursor
+  position, and gain/clear accessibility focus.
+- Accessibility events for clicked, text update, page state update and
+  accessibility focus gained/cleared.
 
-This is a standalone accessibility host feature, not a small footer beside the
-text label; the label is deliberately kept so a reader at least names the app
-in the meantime.
+### Provider callbacks
 
-## Manual checks today
+- `findAccessibilityNodeInfosById` handles current, predecessors, siblings,
+  children and recursive-children search modes.
+- `findAccessibilityNodeInfosByText` searches the subtree case-insensitively
+  over label, contents and description.
+- `findFocusedAccessibilityNode` reports input focus (`WindowInner::focus_item`)
+  or the provider-local accessibility focus.
+- `findNextFocusAccessibilityNode` moves through visible accessible nodes in
+  traversal order (forward/right/down next, backward/left/up previous).
+- `getAccessibilityNodeCursorPosition` reads the first `TextInput`'s cursor.
+- `executeAccessibilityAction` invokes the same Slint accessibility callbacks
+  used by desktop screen readers; action arguments accept the ArkUI names
+  (`setText`, `selectTextBegin`, `selectTextEnd`, `offset`) and the legacy
+  `ACTION_ARGUMENT_*` aliases.
+- `clearFocusedFocusAccessibilityNode` clears the tracked accessibility focus.
 
-- Screen reader: activates the app; only the app name is announced as one
-  group. Individual controls are not reachable yet (expected until step 1–4).
-- Reduce motion: system setting on API 23+ and Settings → General → Appearance
-  → Reduce motion on every API stop panel/dialog animations.
-- Touch: selection magnifier on API 22+, IME cursor and keyboard traversal
-  work through Slint's focus handling.
+### Limits
+
+- Clipboard actions (copy/cut/paste) and live-region announcements are not yet
+  mapped to ArkUI accessibility actions/events.
+- Scrolling a list without Slint increment/decrement support uses a synthetic
+  wheel event at the container centre.
+- Reduced motion follows the system accessibility setting on API 23+ and the
+  app's own Reduce motion setting on older APIs.
+
+## Verification
+
+- `uitest dumpLayout` queries the provider (`findAccessibilityNodeInfosById`
+  mode 8) and the resulting layout contains the Slint text, select and button
+  nodes with their bounds.
+- With the system screen reader enabled on the API 22 phone, opening the app
+  queried the provider and applied accessibility focus to the first Slint node;
+  ArkUI drew its green focus rectangle around that element's exact bounds.
+- The provider registration and leaf focus action return `0`; no window or
+  process crash occurs when the system changes focus.

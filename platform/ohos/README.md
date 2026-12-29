@@ -134,6 +134,11 @@ hdc shell "aa start -a EntryAbility -b com.flectar.mail"
 # OpenHarmony, which finds QR codes in a photo or a picture.
 SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
     sh platform/ohos/scripts/build-hap.sh
+
+# API 22 test build with a debug profile that has no READ_PASTEBOARD ACL.
+OHOS_MIN_API=60000022 OHOS_OMIT_PASTEBOARD=1 \
+SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
+    sh platform/ohos/scripts/build-hap.sh
 ```
 
 The HarmonyOS mail hap keeps its established name and the OpenHarmony one is
@@ -286,9 +291,37 @@ hand packing necessary — they are handled (and asserted) in the script, do not
   its process ends, so while the app stays in the background the system's
   checks find the store taken and skip. Checks run only once the app's
   process has ended.
-- **Notification actions**: a button starts the app's `EntryAbility` with the
-  action payload; OHOS has no public static-subscriber API to run it without
-  the window, so the action is performed as the window opens.
+- **Notification actions**: a button starts `NotificationActionAbility` with
+  the action payload and the install's random action token. The exported
+  ability checks the token, imports the native module headless, runs the
+  action through `respond_in_background` when no window is open (or hands it
+  to the running window's core when there is one), and finishes without
+  loading the mail page. Tapping the notification still opens
+  `EntryAbility` as before. `NotificationActionAbility` has no page content;
+  the system may still create an empty window stage for the short time the
+  action saves.
+- **Back**: `Index.mail.ets` handles `onBackPress` and calls the native
+  `backPressed()` hook. The backend sends `WindowEvent::CloseRequested` to the
+  shared window, which closes a top popup/dialog or steps back through the
+  app's mobile navigation (`navigate_back`). When the shared close handler
+  keeps the window it returns true and the ability stays; when it quits, Back
+  returns false so the system finishes the ability. The consent screen has no
+  Slint window yet and lets Back finish the ability.
+- **Share target**: `EntryAbility` accepts `ohos.want.action.sendData` and
+  `sendMultipleData` with text and/or file URIs (documented Share Kit
+  `ohos.extra.param.key.share_text`, `ability.params.stream` and common
+  aliases). The page stages file URIs into the app cache within the same
+  single-file/free-space limits as picked attachments, then sends the payload
+  to the native `sharedReceived` hook; `OhosDocuments::copy_shared` hands the
+  staged copies to the shared composer flow. Files are deleted when the
+  message no longer needs them.
+- **Network changes and metered state**: the host registers Network Kit's
+  default-network callbacks (`OH_NetConn_RegisterDefaultNetConnCallback`) while
+  the app is in front. Available/network/metered reports reach the shared
+  connectivity watcher so accounts and downloads react when the network comes
+  back or changes; the existing Network Kit metered reader remains the
+  fallback for the metered indicator. Registration is released when the app
+  leaves the front.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker
@@ -532,6 +565,11 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Accessibility: the XComponent exposes only the app name as one ArkUI node;
+  Slint draws its controls itself and no OHOS adapter yet feeds Slint's
+  accessibility tree to a native ArkUI accessibility provider. Screen-reader
+  navigation of individual controls is therefore still missing; reduce-motion
+  follows API 23+ and the app's own Reduce motion setting works on older APIs.
 - Alternate app icons need API 26, so Settings offers them only from there,
   and the window title bar keeps the primary icon while the launcher/taskbar
   uses the alternate one. The system refuses a switch while a theme from its
@@ -568,8 +606,12 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
 
 ## Tests
 
-The backend has no automated device-side harness: `cargo test` covers the
+The backend has no automated device-side UI harness: `cargo test` covers the
 shared crates at the repository root, and `APP=demo` (installed with
 `scripts/run-device.sh`) is the manual smoke target for backend changes.
+`platform/ohos/TESTING.md` is the API 22/23 device checklist;
+`scripts/profile-info.py` checks signed profiles and
+`scripts/device-smoke.sh` installs, launches and verifies the manifest on a
+connected device.
 The non-Latin font fallback policy lives in `backend/src/fonts.rs`; the host
 hands it to the mail renderer and the composer with `configure_email_fonts`.

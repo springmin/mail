@@ -38,7 +38,32 @@
             actions: ['ohos.want.action.viewData'],
             uris: [{ scheme: 'msauth.com.flectar.mail', host: 'auth' }],
           },
+          // Another app shares text, links, pictures or files through the
+          // system share sheet; EntryAbility hands them to the composer.
+          {
+            entities: ['entity.system.default'],
+            actions: ['ohos.want.action.sendData', 'ohos.want.action.sendMultipleData'],
+            uris: [
+              { type: 'text/plain' },
+              { type: 'image/*' },
+              { type: 'audio/*' },
+              { type: 'video/*' },
+              { type: 'application/*' },
+              { type: '*/*' },
+            ],
+          },
         ],
+      },
+      {
+        name: 'NotificationActionAbility',
+        srcEntry: './ets/entryability/NotificationActionAbility.ets',
+        description: '$string:EntryAbility_desc',
+        icon: '$media:app_icon',
+        label: '$string:EntryAbility_label',
+        startWindowIcon: '$media:start_icon',
+        startWindowBackground: '$color:start_window_background',
+        exported: true,
+        launchType: 'singleton',
       },
     ],
     // The periodic new-mail check the host schedules while the app is not

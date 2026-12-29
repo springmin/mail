@@ -48,8 +48,10 @@ printf '%s\n' "$INFO" | grep -q 'ohos.want.action.sendData' \
     || die "package $BUNDLE does not accept shared content (sendData)"
 printf '%s\n' "$INFO" | grep -q 'ohos.want.action.sendMultipleData' \
     || die "package $BUNDLE does not accept multiple shared files"
+printf '%s\n' "$INFO" | grep -q '"utd": "general.file"' \
+    || die "package $BUNDLE does not declare the general.file share UTD"
 say "abilities present: EntryAbility, NotificationActionAbility, WorkSchedulerAbility"
-say "share target present: sendData, sendMultipleData"
+say "share target present: sendData, sendMultipleData, general.file UTD"
 
 "$HDC" -t "$TARGET" shell "aa start -a EntryAbility -b $BUNDLE >/dev/null 2>&1"
 sleep 2

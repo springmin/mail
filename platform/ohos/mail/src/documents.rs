@@ -70,11 +70,19 @@ impl DocumentProvider for OhosDocuments {
         limit: usize,
     ) -> DocumentFuture<Vec<ImportedDocument>> {
         Box::pin(async move {
-            let imports = Path::new(super::APP_CACHE_ROOT).join("imports");
+            // The page copies shared files into its UIAbility cache
+            // (`context.cacheDir`), while the native side also has its own app
+            // cache; accept either imports directory so both layouts work.
+            let imports = [
+                Path::new(super::APP_CACHE_ROOT).join("imports"),
+                Path::new(super::ABILITY_CACHE_ROOT).join("imports"),
+            ];
             let mut kept = Vec::new();
             for file in files {
                 let path = PathBuf::from(&file);
-                let allowed = path.is_absolute() && path.starts_with(&imports) && path.is_file();
+                let allowed = path.is_absolute()
+                    && imports.iter().any(|root| path.starts_with(root))
+                    && path.is_file();
                 if allowed && kept.len() < limit {
                     let name = super::bridge::take_shared_name(&file).or_else(|| {
                         path.file_name()

@@ -45,6 +45,10 @@ const MODULE_NAME: &[u8] = b"flectar_mail_ohos\0";
 const APP_DATA_ROOT: &str = "/data/storage/el2/base/files";
 const APP_CACHE_ROOT: &str = "/data/storage/el2/base/cache";
 
+/// `UIAbilityContext.cacheDir` on HarmonyOS; ArkTS stages picked and shared
+/// files in `imports` here, separate from the native app cache above.
+const ABILITY_CACHE_ROOT: &str = "/data/storage/el2/base/haps/entry/cache";
+
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// True once the XComponent module started the shared window in this process.
 static WINDOW_LOADED: AtomicBool = AtomicBool::new(false);

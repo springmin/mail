@@ -98,6 +98,8 @@ export default class EntryAbility extends UIAbility {
       const streamKeys: string[] = [
         'ability.params.stream',
         'ohos.extra.param.key.stream',
+        'ability.params.uri',
+        'ohos.extra.param.key.uri',
       ];
       for (const key of streamKeys) {
         const stream = params[key];

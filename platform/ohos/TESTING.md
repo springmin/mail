@@ -79,9 +79,10 @@ does not drive UI interactions; use the checklist below for those.
   a picture in another app and paste into a composer/field. With a profile
   without the ACL, use `OHOS_OMIT_PASTEBOARD=1` only for unrelated tests.
 - **Accessibility**: the XComponent registers its native ArkUI accessibility
-  provider (API 13+) and exposes Slint's accessible tree. Enable the system
-  screen reader and verify labels, roles, bounds, focus movement, activation
-  and text-field editing; `uitest dumpLayout` should list the Slint
-  `text`/`button`/`select`/container nodes and triggers the provider query
-  without opening the screen reader. Check reduce-motion (API 23+) and touch
-  targets manually.
+  provider (API 13+) and exposes Slint's accessible tree, including
+  copy/paste/cut actions on text inputs and live-region announcements. Enable
+  the system screen reader and verify labels, roles, bounds, focus movement,
+  activation, text-field editing and status announcements; `uitest dumpLayout`
+  should list the Slint `text`/`button`/`select`/container nodes and triggers
+  the provider query without opening the screen reader. Check reduce-motion
+  (API 23+) and touch targets manually.

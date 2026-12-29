@@ -116,6 +116,9 @@ impl OhosPlatform {
             }
 
             slint::platform::update_timers_and_animations();
+            if let Some(window) = self.window.borrow().clone() {
+                crate::accessibility::poll_live_regions(window.window());
+            }
 
             if self.quit.load(Ordering::Relaxed) {
                 break;

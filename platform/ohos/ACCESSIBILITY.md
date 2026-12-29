@@ -32,10 +32,14 @@ panic in a callback is caught and reported as a failure.
   Slint's UTF-8 byte offsets to UTF-16 indices).
 - Supported actions: click (Slint's default action, or focusing an interactive
   item), scroll forward/backward (Slint increment/decrement, with a wheel event
-  fallback for scrollable containers), set text, select text, set cursor
-  position, and gain/clear accessibility focus.
-- Accessibility events for clicked, text update, page state update and
-  accessibility focus gained/cleared.
+  fallback for scrollable containers), copy/paste/cut on exposed text inputs,
+  set text, select text, set cursor position, and gain/clear accessibility
+  focus.
+- Accessibility events for clicked, text update, page state update,
+  accessibility focus gained/cleared, and live-region announcements. A
+  dependency tracker watches Slint live-region properties and text on the
+  Slint thread; when one changes, `ANNOUNCE_FOR_ACCESSIBILITY` is sent for the
+  affected element.
 
 ### Provider callbacks
 
@@ -56,10 +60,12 @@ panic in a callback is caught and reported as a failure.
 
 ### Limits
 
-- Clipboard actions (copy/cut/paste) and live-region announcements are not yet
-  mapped to ArkUI accessibility actions/events.
 - Scrolling a list without Slint increment/decrement support uses a synthetic
   wheel event at the container centre.
+- Clipboard paste reads the pasteboard through the normal Slint/OHOS paste
+  path, so a cross-app paste needs the pasteboard ACL or a fresh physical
+  paste gesture; in-app copy then paste works without reading the system
+  clipboard.
 - Reduced motion follows the system accessibility setting on API 23+ and the
   app's own Reduce motion setting on older APIs.
 
@@ -73,3 +79,6 @@ panic in a callback is caught and reported as a failure.
   ArkUI drew its green focus rectangle around that element's exact bounds.
 - The provider registration and leaf focus action return `0`; no window or
   process crash occurs when the system changes focus.
+- `cargo test -p slint-ohos-backend --lib` covers the UTF-16/byte cursor
+  conversion (including multibyte text) and ArkUI search-mode tree selection
+  (33 tests passed).

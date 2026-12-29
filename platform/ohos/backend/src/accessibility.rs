@@ -16,6 +16,7 @@
 
 use core::cell::RefCell;
 use core::ffi::{CStr, c_char};
+use core::pin::Pin;
 use core::ptr;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -25,13 +26,14 @@ use std::time::Duration;
 
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
-    accessible_descendents, find_text_input, nearest_accessible_item,
+    accessible_descendents, find_exposed_text_input, find_text_input, nearest_accessible_item,
 };
 use i_slint_core::api::Window;
 use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ItemTreeRc, ItemTreeRef, ItemWeak};
 use i_slint_core::items::{AccessibleRole, InputType};
 use i_slint_core::platform::WindowEvent;
+use i_slint_core::properties::PropertyTracker;
 use i_slint_core::window::{PopupWindowLocation, WindowInner};
 
 use crate::event::BackendEvent;
@@ -40,6 +42,7 @@ use crate::ffi::OH_NativeXComponent;
 const ROOT_ID: i32 = 0;
 const ROOT_PARENT_ID: i32 = -2_100_000;
 const WAIT_LIMIT: Duration = Duration::from_millis(1500);
+const ACTION_WAIT_LIMIT: Duration = Duration::from_millis(5000);
 
 // `ArkUI_AccessibilitySearchMode`
 const SEARCH_PREDECESSORS: i32 = 1;
@@ -53,6 +56,9 @@ const ACTION_GAIN_ACCESSIBILITY_FOCUS: i32 = 0x0000_0040;
 const ACTION_CLEAR_ACCESSIBILITY_FOCUS: i32 = 0x0000_0080;
 const ACTION_SCROLL_FORWARD: i32 = 0x0000_0100;
 const ACTION_SCROLL_BACKWARD: i32 = 0x0000_0200;
+const ACTION_COPY: i32 = 0x0000_0400;
+const ACTION_PASTE: i32 = 0x0000_0800;
+const ACTION_CUT: i32 = 0x0000_1000;
 const ACTION_SELECT_TEXT: i32 = 0x0000_2000;
 const ACTION_SET_TEXT: i32 = 0x0000_4000;
 const ACTION_SET_CURSOR_POSITION: i32 = 0x0010_0000;
@@ -63,6 +69,7 @@ const EVENT_TEXT_UPDATE: i32 = 0x0000_0010;
 const EVENT_PAGE_STATE_UPDATE: i32 = 0x0000_0020;
 const EVENT_ACCESSIBILITY_FOCUSED: i32 = 0x0000_8000;
 const EVENT_ACCESSIBILITY_FOCUS_CLEARED: i32 = 0x0001_0000;
+const EVENT_ANNOUNCE_FOR_ACCESSIBILITY: i32 = 0x1000_0000;
 
 // `ArkUI_AccessibilityFocusType`
 const FOCUS_TYPE_INPUT: i32 = 1;
@@ -175,6 +182,10 @@ unsafe extern "C" {
     fn OH_ArkUI_AccessibilityEventSetElementInfo(
         event_info: *mut ArkUI_AccessibilityEventInfo,
         element_info: *mut ArkUI_AccessibilityElementInfo,
+    ) -> i32;
+    fn OH_ArkUI_AccessibilityEventSetTextAnnouncedForAccessibility(
+        event_info: *mut ArkUI_AccessibilityEventInfo,
+        text: *const c_char,
     ) -> i32;
     fn OH_ArkUI_FindAccessibilityActionArgumentByKey(
         arguments: *mut ArkUI_AccessibilityActionArguments,
@@ -363,6 +374,9 @@ enum ElementAction {
     Click,
     ScrollForward,
     ScrollBackward,
+    Copy,
+    Paste,
+    Cut,
     SelectText,
     SetCursorPosition,
     SetText,
@@ -396,6 +410,7 @@ struct Element {
     cursor_position: Option<i32>,
     item_count: Option<i32>,
     item_index: Option<i32>,
+    live_region: u8,
     actions: Vec<ElementAction>,
     is_root: bool,
 }
@@ -429,6 +444,7 @@ impl Element {
             cursor_position: None,
             item_count: None,
             item_index: None,
+            live_region: 0,
             actions: Vec::new(),
             is_root: true,
         }
@@ -686,6 +702,27 @@ fn element_for_item(
         .and_then(|value| value.parse::<i32>().ok());
     let item_index = string_property(item, AccessibleStringProperty::ItemIndex)
         .and_then(|value| value.parse::<i32>().ok());
+    let live_region = match string_property(item, AccessibleStringProperty::LiveRegion).as_deref() {
+        Some("polite") => 1,
+        Some("assertive") => 2,
+        _ => 0,
+    };
+
+    let text = text_input
+        .as_ref()
+        .map(|input| input.as_pin_ref().text.get_internal());
+    let (selected_text, cursor_position) = if let Some(text) = text.as_ref() {
+        let input = text_input.as_ref().unwrap().as_pin_ref();
+        let cursor_byte = input.cursor_position_byte_offset.get_internal();
+        let anchor_byte = input.anchor_position_byte_offset.get_internal();
+        let cursor = byte_to_utf16(text.as_str(), cursor_byte);
+        let anchor = byte_to_utf16(text.as_str(), anchor_byte);
+        (Some((anchor.min(cursor), anchor.max(cursor))), Some(cursor))
+    } else {
+        (None, None)
+    };
+    let exposed_input = find_exposed_text_input(item);
+    let has_selection = selected_text.is_some_and(|(start, end)| end > start);
 
     let supported = item.supported_accessibility_actions();
     let focused = focus_accessible.is_some_and(|focus| focus == item);
@@ -731,6 +768,16 @@ fn element_for_item(
     if supported.contains(SupportedAccessibilityAction::SetValue) {
         actions.push(ElementAction::SetText);
     }
+    let copy_allowed = exposed_input.is_some() && !password && has_selection;
+    if copy_allowed {
+        actions.push(ElementAction::Copy);
+    }
+    if copy_allowed && editable {
+        actions.push(ElementAction::Cut);
+    }
+    if exposed_input.is_some() && editable {
+        actions.push(ElementAction::Paste);
+    }
     let scrollable = !actions.iter().all(|action| {
         !matches!(
             action,
@@ -759,20 +806,6 @@ fn element_for_item(
             Some((min, max, current))
         }
         _ => None,
-    };
-
-    let text = text_input
-        .as_ref()
-        .map(|input| input.as_pin_ref().text.get_internal());
-    let (selected_text, cursor_position) = if let Some(text) = text.as_ref() {
-        let input = text_input.as_ref().unwrap().as_pin_ref();
-        let cursor_byte = input.cursor_position_byte_offset.get_internal();
-        let anchor_byte = input.anchor_position_byte_offset.get_internal();
-        let cursor = byte_to_utf16(text.as_str(), cursor_byte);
-        let anchor = byte_to_utf16(text.as_str(), anchor_byte);
-        (Some((anchor.min(cursor), anchor.max(cursor))), Some(cursor))
-    } else {
-        (None, None)
     };
 
     let geometry = item.geometry();
@@ -809,6 +842,7 @@ fn element_for_item(
         cursor_position,
         item_count,
         item_index,
+        live_region,
         actions,
         is_root: false,
     }
@@ -920,9 +954,19 @@ enum ActionRequest {
     ClearFocus,
     ScrollForward,
     ScrollBackward,
+    Copy,
+    Paste,
+    Cut,
     SetText(String),
     SelectText { start: i32, end: i32 },
     SetCursor(i32),
+}
+
+#[derive(Clone, Copy)]
+enum ClipboardOperation {
+    Copy,
+    Paste,
+    Cut,
 }
 
 struct ActionOutcome {
@@ -938,7 +982,7 @@ fn run_action(element_id: i64, request: ActionRequest) -> ActionOutcome {
         let _ = sender.send(outcome);
     })));
     receiver
-        .recv_timeout(WAIT_LIMIT)
+        .recv_timeout(ACTION_WAIT_LIMIT)
         .ok()
         .unwrap_or(ActionOutcome {
             code: RESULT_FAILED,
@@ -1003,6 +1047,11 @@ fn execute_action_on_ui(window: Option<&Window>, id: i32, request: ActionRequest
                 event: Some((EVENT_CLICKED, snapshot.node(id).cloned())),
             }
         }
+        ActionRequest::Copy => apply_clipboard_action(window, &item, id, ClipboardOperation::Copy),
+        ActionRequest::Paste => {
+            apply_clipboard_action(window, &item, id, ClipboardOperation::Paste)
+        }
+        ActionRequest::Cut => apply_clipboard_action(window, &item, id, ClipboardOperation::Cut),
         ActionRequest::SetText(text) => {
             if !item
                 .supported_accessibility_actions()
@@ -1067,6 +1116,33 @@ fn execute_action_on_ui(window: Option<&Window>, id: i32, request: ActionRequest
                 event: Some((EVENT_PAGE_STATE_UPDATE, Some(node.clone()))),
             }
         }
+    }
+}
+
+fn apply_clipboard_action(
+    window: &Window,
+    item: &ItemRc,
+    id: i32,
+    operation: ClipboardOperation,
+) -> ActionOutcome {
+    let Some((inner_item, input)) = find_exposed_text_input(item) else {
+        return failed_outcome();
+    };
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    match operation {
+        ClipboardOperation::Copy => input.as_pin_ref().copy(&adapter),
+        ClipboardOperation::Paste => input.as_pin_ref().paste(&adapter, &inner_item),
+        ClipboardOperation::Cut => input.as_pin_ref().cut(&adapter, &inner_item),
+    }
+    let event = if matches!(operation, ClipboardOperation::Copy) {
+        None
+    } else {
+        let snapshot = build_snapshot(window);
+        Some((EVENT_TEXT_UPDATE, snapshot.node(id).cloned()))
+    };
+    ActionOutcome {
+        code: RESULT_SUCCESSFUL,
+        event,
     }
 }
 
@@ -1195,6 +1271,15 @@ unsafe fn fill_element(info: *mut ArkUI_AccessibilityElementInfo, node: &Element
                 ElementAction::ScrollBackward => {
                     actions.push((ACTION_SCROLL_BACKWARD, c"scroll backward".as_ptr()));
                 }
+                ElementAction::Copy => {
+                    actions.push((ACTION_COPY, c"copy".as_ptr()));
+                }
+                ElementAction::Paste => {
+                    actions.push((ACTION_PASTE, c"paste".as_ptr()));
+                }
+                ElementAction::Cut => {
+                    actions.push((ACTION_CUT, c"cut".as_ptr()));
+                }
                 ElementAction::SelectText => {
                     actions.push((ACTION_SELECT_TEXT, c"select text".as_ptr()));
                 }
@@ -1265,6 +1350,117 @@ unsafe fn append_element(list: *mut ArkUI_AccessibilityElementInfoList, node: &E
     true
 }
 
+struct LiveAnnouncer {
+    tracker: Pin<Box<PropertyTracker>>,
+    live: HashMap<i32, (u8, String)>,
+}
+
+thread_local! {
+    static LIVE_ANNOUNCER: RefCell<Option<LiveAnnouncer>> = const { RefCell::new(None) };
+}
+
+fn watch_accessible_tree(item: &ItemRc) {
+    let live = item.accessible_string_property(AccessibleStringProperty::LiveRegion);
+    if live.as_deref().is_some_and(|value| value != "off") {
+        let _ = item.accessible_string_property(AccessibleStringProperty::Label);
+        let _ = item.accessible_string_property(AccessibleStringProperty::Value);
+        let _ = item.accessible_string_property(AccessibleStringProperty::Description);
+    }
+    for child in accessible_descendents(item) {
+        watch_accessible_tree(&child);
+    }
+}
+
+fn collect_live_dependencies(window: &Window) {
+    let window_inner = WindowInner::from_pub(window);
+    window_inner.ensure_tree_instantiated();
+    if let Some(component) = window_inner.try_component() {
+        watch_accessible_tree(&ItemRc::new_root(component));
+    }
+    let popups = window_inner
+        .active_popups()
+        .iter()
+        .map(|popup| popup.component.clone())
+        .collect::<Vec<_>>();
+    for component in popups {
+        watch_accessible_tree(&ItemRc::new_root(component));
+    }
+}
+
+fn live_text(node: &Element) -> Option<String> {
+    if node.is_root || node.live_region == 0 {
+        return None;
+    }
+    let text = if !node.label.is_empty() {
+        node.label.as_str()
+    } else if !node.contents.is_empty() {
+        node.contents.as_str()
+    } else {
+        node.description.as_str()
+    };
+    (!text.trim().is_empty()).then(|| text.to_string())
+}
+
+fn snapshot_live_texts(snapshot: &Snapshot) -> HashMap<i32, (u8, String)> {
+    snapshot
+        .nodes
+        .iter()
+        .filter_map(|node| live_text(node).map(|text| (node.id, (node.live_region, text))))
+        .collect()
+}
+
+/// Checks for changed accessible live regions on the Slint thread and sends
+/// ArkUI announcement events for them. Called from the platform event loop.
+pub(crate) fn poll_live_regions(window: &Window) {
+    if provider().is_null() {
+        return;
+    }
+    if WindowInner::from_pub(window).try_component().is_none() {
+        return;
+    }
+    let mut announcements = Vec::new();
+    LIVE_ANNOUNCER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let tracker = Box::pin(PropertyTracker::default());
+            tracker
+                .as_ref()
+                .evaluate(|| collect_live_dependencies(window));
+            let snapshot = build_snapshot(window);
+            *slot = Some(LiveAnnouncer {
+                tracker,
+                live: snapshot_live_texts(&snapshot),
+            });
+            return;
+        }
+        let announcer = slot.as_mut().unwrap();
+        let dirty = announcer
+            .tracker
+            .as_ref()
+            .evaluate_if_dirty(|| collect_live_dependencies(window))
+            .is_some();
+        if !dirty {
+            return;
+        }
+        let snapshot = build_snapshot(window);
+        let next = snapshot_live_texts(&snapshot);
+        for (id, (liveness, text)) in &next {
+            let changed = announcer
+                .live
+                .get(id)
+                .is_none_or(|(old_live, old_text)| old_live != liveness || old_text != text);
+            if changed && let Some(node) = snapshot.node(*id) {
+                announcements.push((node.clone(), text.clone()));
+            }
+        }
+        announcer.live = next;
+    });
+    for (node, text) in announcements {
+        // SAFETY: plain snapshot data; provider is registered by now.
+        unsafe { send_event_with_text(EVENT_ANNOUNCE_FOR_ACCESSIBILITY, Some(&node), Some(&text)) };
+    }
+}
+
 fn search_node_ids(snapshot: &Snapshot, target_id: i32, mode: i32) -> Vec<i32> {
     let Some(target) = snapshot.node(target_id) else {
         return Vec::new();
@@ -1323,7 +1519,7 @@ fn subtree_ids(snapshot: &Snapshot, root_id: i32) -> Vec<i32> {
     result
 }
 
-unsafe fn send_event(event_type: i32, node: Option<&Element>) {
+unsafe fn send_event_with_text(event_type: i32, node: Option<&Element>, announced: Option<&str>) {
     let provider = provider();
     if provider.is_null() {
         return;
@@ -1346,6 +1542,13 @@ unsafe fn send_event(event_type: i32, node: Option<&Element>) {
     }
     // SAFETY: `event` is a live event info object.
     let _ = unsafe { OH_ArkUI_AccessibilityEventSetEventType(event, event_type) };
+    if let Some(text) = announced {
+        let text = c_string(text);
+        // SAFETY: event and text are live during the call; the API copies it.
+        let _ = unsafe {
+            OH_ArkUI_AccessibilityEventSetTextAnnouncedForAccessibility(event, text.as_ptr())
+        };
+    }
     extern "C" fn event_callback(code: i32) {
         if code != 0 && !EVENT_LOGGED.swap(true, Ordering::Relaxed) {
             crate::log::error(&format!("accessibility: send event failed: {code}"));
@@ -1363,6 +1566,11 @@ unsafe fn send_event(event_type: i32, node: Option<&Element>) {
         }
         OH_ArkUI_DestoryAccessibilityEventInfo(event);
     }
+}
+
+unsafe fn send_event(event_type: i32, node: Option<&Element>) {
+    // SAFETY: same as `send_event_with_text`, without an announcement.
+    unsafe { send_event_with_text(event_type, node, None) };
 }
 
 unsafe fn read_action_argument(
@@ -1583,6 +1791,9 @@ unsafe extern "C" fn execute_accessibility_action(
             ACTION_CLEAR_ACCESSIBILITY_FOCUS => ActionRequest::ClearFocus,
             ACTION_SCROLL_FORWARD => ActionRequest::ScrollForward,
             ACTION_SCROLL_BACKWARD => ActionRequest::ScrollBackward,
+            ACTION_COPY => ActionRequest::Copy,
+            ACTION_PASTE => ActionRequest::Paste,
+            ACTION_CUT => ActionRequest::Cut,
             ACTION_SET_TEXT => {
                 // SAFETY: action_arguments is only read during this callback.
                 let Some(text) = (unsafe {
@@ -1707,5 +1918,53 @@ unsafe extern "C" fn get_accessibility_node_cursor_position(
     })) {
         Ok(result) => result,
         Err(_) => RESULT_FAILED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_node(id: i32, parent_id: i32, children: Vec<i32>) -> Element {
+        let mut node = Element::root(100, 100);
+        node.id = id;
+        node.parent_id = parent_id;
+        node.children = children;
+        node.is_root = id == ROOT_ID;
+        node
+    }
+
+    #[test]
+    fn utf16_offsets_round_trip_across_multibyte_text() {
+        for text in ["plain ascii", "网络连接", "a😀b\né"] {
+            for (byte, _) in text
+                .char_indices()
+                .chain(core::iter::once((text.len(), ' ')))
+            {
+                let utf16 = byte_to_utf16(text, byte as i32);
+                assert_eq!(utf16_to_byte(text, utf16), byte, "text={text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_modes_follow_arkui_tree_queries() {
+        let snapshot = Snapshot::new(vec![
+            test_node(0, ROOT_PARENT_ID, vec![1, 2]),
+            test_node(1, 0, vec![3]),
+            test_node(2, 0, vec![]),
+            test_node(3, 1, vec![]),
+        ]);
+        assert_eq!(
+            search_node_ids(&snapshot, 0, SEARCH_RECURSIVE_CHILDREN),
+            vec![0, 1, 3, 2]
+        );
+        assert_eq!(search_node_ids(&snapshot, 1, 0), vec![1]);
+        assert_eq!(
+            search_node_ids(&snapshot, 3, SEARCH_PREDECESSORS),
+            vec![3, 1, 0]
+        );
+        assert_eq!(search_node_ids(&snapshot, 1, SEARCH_SIBLINGS), vec![1, 2]);
+        assert_eq!(search_node_ids(&snapshot, 1, SEARCH_CHILDREN), vec![1, 3]);
     }
 }

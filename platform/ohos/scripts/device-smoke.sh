@@ -44,7 +44,12 @@ for ability in EntryAbility NotificationActionAbility WorkSchedulerAbility; do
     printf '%s\n' "$INFO" | grep -q "\"name\": \"$ability\"" \
         || die "package $BUNDLE does not list $ability"
 done
+printf '%s\n' "$INFO" | grep -q 'ohos.want.action.sendData' \
+    || die "package $BUNDLE does not accept shared content (sendData)"
+printf '%s\n' "$INFO" | grep -q 'ohos.want.action.sendMultipleData' \
+    || die "package $BUNDLE does not accept multiple shared files"
 say "abilities present: EntryAbility, NotificationActionAbility, WorkSchedulerAbility"
+say "share target present: sendData, sendMultipleData"
 
 "$HDC" -t "$TARGET" shell "aa start -a EntryAbility -b $BUNDLE >/dev/null 2>&1"
 sleep 2

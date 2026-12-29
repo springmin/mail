@@ -79,7 +79,7 @@ does not drive UI interactions; use the checklist below for those.
   a picture in another app and paste into a composer/field. With a profile
   without the ACL, use `OHOS_OMIT_PASTEBOARD=1` only for unrelated tests.
 - **Accessibility**: the XComponent exposes the app name to ArkUI; Slint's
-  controls are custom-drawn, so screen-reader navigation of individual
-  controls still needs a native accessibility-provider bridge (the OHOS
-  provider API exists from API 13; no Slint OHOS adapter is wired yet). Check
+  controls are custom-drawn. The native provider API is API 23+ and requires an
+  `ARKUI_NODE_CUSTOM` node, so exposing individual controls needs a custom-node
+  accessibility adapter for Slint's item tree; none is wired yet. Check
   reduce-motion (API 23+) and touch targets manually.
